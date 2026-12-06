@@ -80,6 +80,14 @@
   .edit .save { background:var(--acc); color:#151110; }
   .edit .cancel { background:#2a170b; color:var(--txt); border:1px solid #6b4a2a !important; }
   .edit .del { background:var(--bad); color:#fff6e0; }
+  .pitem .plab { display:flex; align-items:center; gap:10px; flex:1; cursor:pointer; }
+  .pdel { margin-left:auto; flex:none; border:1px solid var(--bad); background:transparent; color:#ff8a7a; border-radius:9px; padding:4px 10px; font-size:13px; cursor:pointer; }
+  .pdel.armed { background:var(--bad); color:#fff6e0; }
+  .perr { flex-basis:100%; font-size:12px; color:#ff6b5a; }
+  .pitem { flex-wrap:wrap; }
+  .undo { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:30; display:flex; gap:12px; align-items:center; max-width:92vw; padding:10px 14px; border-radius:14px; background:#151110; border:2px solid var(--acc); color:var(--txt); font-size:15px; box-shadow:0 6px 20px rgba(0,0,0,.6); }
+  .undo span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .undo button { flex:none; border:0; border-radius:10px; padding:8px 14px; font-weight:700; background:var(--acc); color:#151110; cursor:pointer; }
   .offline { font-size:12px; color:var(--mut); margin-bottom:8px; text-shadow:0 1px 3px rgba(0,0,0,.9); }
 </style>
 </head>
@@ -122,6 +130,8 @@
   </div>
   <div class="hint">Tastatur: mellemrum vender, 1 = øv igen, 2 = kunne den</div>
 </div>
+
+<div class="undo" id="undo" hidden><span id="undotext"></span><button id="undobtn">Fortryd</button></div>
 
 <dialog class="edit" id="edit">
   <form id="editform" method="dialog">
@@ -262,14 +272,19 @@ function updateChips() {
   $("pickcount").textContent = selected.size + " af " + DRINKS.length + " valgt";
 }
 
+const canEdit = () => !!(me && me.admin && !$("app").dataset.offline);
+let pickArmed = null;   // id of the drink whose list "Slet" is waiting for its second tap
+
 function renderPicker() {
+  pickArmed = null;
   $("pick").innerHTML =
     '<div class="pbtns"><button data-a="all">Vælg alle</button><button data-a="none">Fravælg alle</button><button data-a="typ">Kun de typiske</button></div>' +
     CATS.filter(c => c !== "Alle").map(c => {
       const ds = DRINKS.filter(d => d.c === c);
       const allOn = ds.every(d => selected.has(d.id));
       return '<div class="pcat"><label class="phead"><input type="checkbox" data-cat="' + esc(c) + '"' + (allOn ? " checked" : "") + '> ' + esc(c) + '</label>' +
-        ds.map(d => '<label class="pitem"><input type="checkbox" data-id="' + esc(d.id) + '"' + (selected.has(d.id) ? " checked" : "") + '> ' + esc(d.n) + '</label>').join("") + "</div>";
+        ds.map(d => '<div class="pitem"><label class="plab"><input type="checkbox" data-id="' + esc(d.id) + '"' + (selected.has(d.id) ? " checked" : "") + '> ' + esc(d.n) + '</label>' +
+          (canEdit() ? '<button class="pdel" data-del="' + esc(d.id) + '">Slet</button>' : "") + '</div>').join("") + "</div>";
     }).join("") +
     '<button class="pdone" data-a="done">Start quiz med de valgte</button>';
 }
@@ -282,6 +297,34 @@ function refreshQueue() {
 }
 
 // ---- admin: add, edit, delete ----
+// Delete one drink and offer "Fortryd" for 10 seconds; undo puts the same row back (same id).
+let undoRow = null, undoWasSel = false, undoTimer = null;
+async function deleteDrink(id) {
+  const res = await sb.from("drinks").delete().eq("id", id).select("id, name, category, ingredients, method, garnish, typical, sort");
+  if (res.error) throw res.error;
+  if (!res.data || !res.data.length) throw new Error("Ingen adgang til at slette.");
+  undoRow = res.data[0]; undoWasSel = selected.has(id);
+  selected.delete(id); saveSel();
+  $("undotext").textContent = "Slettet: " + undoRow.name; $("undobtn").disabled = false; $("undo").hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(hideUndo, 10000);
+}
+function hideUndo() { $("undo").hidden = true; undoRow = null; clearTimeout(undoTimer); }
+$("undobtn").addEventListener("click", async () => {
+  if (!undoRow) return;
+  const row = undoRow, wasSel = undoWasSel;
+  $("undobtn").disabled = true; clearTimeout(undoTimer);
+  try {
+    const res = await sb.from("drinks").insert(row).select("id");
+    if (res.error) throw res.error;
+    if (!res.data || !res.data.length) throw new Error("Ingen adgang.");
+    if (wasSel) { selected.add(row.id); saveSel(); }
+    hideUndo(); await reload(); if (!$("pick").hidden) renderPicker();
+  } catch (err) {
+    $("undotext").textContent = /duplicate|unique/i.test(err.message || "") ? "Kunne ikke fortryde: navnet er taget igen." : "Kunne ikke fortryde: " + (err.message || err);
+    undoRow = null; undoTimer = setTimeout(hideUndo, 6000);
+  }
+});
+
 let editing = null, delArmed = false;
 function openEdit(d) {
   editing = d ? d.id : null; delArmed = false;
@@ -328,9 +371,7 @@ $("cancel").addEventListener("click", () => $("edit").close());
 $("del").addEventListener("click", async () => {
   if (!delArmed) { delArmed = true; $("del").textContent = "Tryk igen for at slette"; return; }
   try {
-    const res = await sb.from("drinks").delete().eq("id", editing).select("id");
-    if (res.error) throw res.error;
-    if (!res.data || !res.data.length) throw new Error("Ingen adgang til at slette.");
+    await deleteDrink(editing);
     $("edit").close(); await reload();
   } catch (err) { $("editerr").textContent = "Kunne ikke slette: " + (err.message || err); }
 });
@@ -343,7 +384,28 @@ $("pick").addEventListener("change", e => {
   if (t.dataset.cat) DRINKS.filter(d => d.c === t.dataset.cat).forEach(d => t.checked ? selected.add(d.id) : selected.delete(d.id));
   saveSel(); renderPicker(); updateChips();
 });
-$("pick").addEventListener("click", e => {
+$("pick").addEventListener("click", async e => {
+  const del = e.target.closest("[data-del]");
+  if (del) {
+    e.preventDefault();
+    const id = del.dataset.del;
+    if (pickArmed !== id) {
+      const old = $("pick").querySelector(".pdel.armed");
+      if (old) { old.classList.remove("armed"); old.textContent = "Slet"; }
+      pickArmed = id; del.classList.add("armed"); del.textContent = "Sikker?"; return;
+    }
+    pickArmed = null; del.disabled = true; del.textContent = "Sletter...";
+    try {
+      await deleteDrink(id);
+      await reload(); renderPicker();
+    } catch (err) {
+      del.disabled = false; del.classList.remove("armed"); del.textContent = "Slet";
+      const row = del.closest(".pitem"); let m = row.querySelector(".perr");
+      if (!m) { m = document.createElement("div"); m.className = "perr"; row.appendChild(m); }
+      m.textContent = "Kunne ikke slette: " + (err.message || err);
+    }
+    return;
+  }
   const b = e.target.closest("button"); const a = b && b.dataset.a; if (!a) return;
   if (a === "all") selected = new Set(DRINKS.map(d => d.id));
   if (a === "none") selected = new Set();
@@ -351,6 +413,13 @@ $("pick").addEventListener("click", e => {
   saveSel();
   if (a === "done") { $("pick").hidden = true; $("picktoggle").textContent = "Vælg drinks"; start(); return; }
   renderPicker(); updateChips();
+});
+document.addEventListener("click", e => {
+  if (pickArmed && !e.target.closest("[data-del]")) {
+    const b = $("pick").querySelector(".pdel.armed");
+    if (b) { b.classList.remove("armed"); b.textContent = "Slet"; }
+    pickArmed = null;
+  }
 });
 $("picktoggle").addEventListener("click", () => {
   const open = $("pick").hidden; $("pick").hidden = !open;
@@ -400,7 +469,7 @@ $("logout").addEventListener("click", async () => {
   try { if (sb) await sb.auth.signOut({ scope: "local" }); } catch {}
   localStorage.removeItem("zwei-auth");
   localStorage.removeItem(ME_KEY); localStorage.removeItem(CACHE_KEY);
-  me = null; $("who").textContent = ""; $("add").hidden = true;
+  me = null; $("who").textContent = ""; $("add").hidden = true; hideUndo();
   if ($("edit").open) $("edit").close();
   showLogin();
 });
