@@ -88,6 +88,9 @@
   .undo { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:30; display:flex; gap:12px; align-items:center; max-width:92vw; padding:10px 14px; border-radius:14px; background:#151110; border:2px solid var(--acc); color:var(--txt); font-size:15px; box-shadow:0 6px 20px rgba(0,0,0,.6); }
   .undo span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .undo button { flex:none; border:0; border-radius:10px; padding:8px 14px; font-weight:700; background:var(--acc); color:#151110; cursor:pointer; }
+  .tag { display:inline-block; vertical-align:middle; margin-left:8px; padding:2px 8px; border-radius:999px; font:700 11px system-ui, sans-serif; letter-spacing:.04em; text-transform:uppercase; background:var(--acc); color:#151110; }
+  .tag.chg { background:transparent; color:var(--acc); border:1px solid var(--acc); }
+  .big .tag, h2 .tag { font-size:12px; }
   .offline { font-size:12px; color:var(--mut); margin-bottom:8px; text-shadow:0 1px 3px rgba(0,0,0,.9); }
 </style>
 </head>
@@ -178,7 +181,14 @@ const readJson = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k))
 
 // ---- data ----
 function setDrinks(rows) {
-  DRINKS = rows.map(r => ({ id:r.id, n:r.name, c:r.category, i:r.ingredients || [], m:r.method || "", g:r.garnish || "", typical:!!r.typical, sort:r.sort || 0 }));
+  // "Ny" = added within 14 days; "Ændret" = edited within 14 days (older drinks only).
+  const cut = Date.now() - 14 * 864e5;
+  DRINKS = rows.map(r => {
+    const made = Date.parse(r.created_at || 0), upd = Date.parse(r.updated_at || 0);
+    const fresh = made > cut, changed = !fresh && upd > cut && upd - made > 60000;
+    return { id:r.id, n:r.name, c:r.category, i:r.ingredients || [], m:r.method || "", g:r.garnish || "", typical:!!r.typical, sort:r.sort || 0,
+             label: fresh ? "new" : changed ? "chg" : "" };
+  });
   CATS = ["Alle", ...new Set(DRINKS.map(d => d.c))];
   if (!CATS.includes(cat)) cat = "Alle";
   const ids = DRINKS.map(d => d.id);
@@ -190,10 +200,11 @@ function setDrinks(rows) {
   saveSel();
   $("cats").innerHTML = CATS.filter(c => c !== "Alle").map(c => '<option value="' + esc(c) + '">').join("");
 }
+const tag = d => d.label === "new" ? '<span class="tag">Ny</span>' : d.label === "chg" ? '<span class="tag chg">Ændret</span>' : "";
 const saveSel = () => localStorage.setItem(SEL_KEY, JSON.stringify([...selected]));
 
 async function fetchDrinks() {
-  const { data, error } = await sb.from("drinks").select("id, name, category, ingredients, method, garnish, typical, sort").order("sort").order("name");
+  const { data, error } = await sb.from("drinks").select("id, name, category, ingredients, method, garnish, typical, sort, created_at, updated_at").order("sort").order("name");
   if (error) throw error;
   localStorage.setItem(CACHE_KEY, JSON.stringify(data));
   return data;
@@ -248,11 +259,11 @@ function show() {
   const recipe = list(d.i) + '<div class="kv"><b>Metode</b> ' + esc(d.m) + '</div><div class="kv"><b>Garnish</b> ' + esc(d.g) + '</div>';
   const edit = me && me.admin && !$("app").dataset.offline ? '<button class="editbtn" data-edit="' + esc(d.id) + '">Rediger</button>' : "";
   if (rev) {
-    $("front").innerHTML = '<div class="cat">' + esc(d.c) + '</div>' + list(d.i) + '<div class="kv"><b>Metode</b> ' + esc(d.m) + '</div><div class="ask">Hvilken drink er det?</div>';
+    $("front").innerHTML = '<div class="cat">' + esc(d.c) + tag(d) + '</div>' + list(d.i) + '<div class="kv"><b>Metode</b> ' + esc(d.m) + '</div><div class="ask">Hvilken drink er det?</div>';
   } else {
-    $("front").innerHTML = '<div class="cat">' + esc(d.c) + '</div><div class="big">' + esc(d.n) + '</div><div class="ask">Hvad skal der i, hvordan laves den, og hvilken garnish?</div>';
+    $("front").innerHTML = '<div class="cat">' + esc(d.c) + '</div><div class="big">' + esc(d.n) + tag(d) + '</div><div class="ask">Hvad skal der i, hvordan laves den, og hvilken garnish?</div>';
   }
-  $("back").innerHTML = '<div class="cat">' + esc(d.c) + '</div><h2>' + esc(d.n) + '</h2>' + recipe + edit;
+  $("back").innerHTML = '<div class="cat">' + esc(d.c) + '</div><h2>' + esc(d.n) + tag(d) + '</h2>' + recipe + edit;
 }
 
 function flip() { flipped = !flipped; $("card").classList.toggle("flip", flipped); }
@@ -278,12 +289,12 @@ let pickArmed = null;   // id of the drink whose list "Slet" is waiting for its 
 function renderPicker() {
   pickArmed = null;
   $("pick").innerHTML =
-    '<div class="pbtns"><button data-a="all">Vælg alle</button><button data-a="none">Fravælg alle</button><button data-a="typ">Kun de typiske</button></div>' +
+    '<div class="pbtns"><button data-a="all">Vælg alle</button><button data-a="none">Fravælg alle</button><button data-a="typ">Kun de typiske</button>' + (DRINKS.some(d => d.label) ? '<button data-a="new">Kun nye (' + DRINKS.filter(d => d.label).length + ')</button>' : "") + '</div>' +
     CATS.filter(c => c !== "Alle").map(c => {
       const ds = DRINKS.filter(d => d.c === c);
       const allOn = ds.every(d => selected.has(d.id));
       return '<div class="pcat"><label class="phead"><input type="checkbox" data-cat="' + esc(c) + '"' + (allOn ? " checked" : "") + '> ' + esc(c) + '</label>' +
-        ds.map(d => '<div class="pitem"><label class="plab"><input type="checkbox" data-id="' + esc(d.id) + '"' + (selected.has(d.id) ? " checked" : "") + '> ' + esc(d.n) + '</label>' +
+        ds.map(d => '<div class="pitem"><label class="plab"><input type="checkbox" data-id="' + esc(d.id) + '"' + (selected.has(d.id) ? " checked" : "") + '> ' + esc(d.n) + tag(d) + '</label>' +
           (canEdit() ? '<button class="pdel" data-del="' + esc(d.id) + '">Slet</button>' : "") + '</div>').join("") + "</div>";
     }).join("") +
     '<button class="pdone" data-a="done">Start quiz med de valgte</button>';
@@ -300,7 +311,7 @@ function refreshQueue() {
 // Delete one drink and offer "Fortryd" for 10 seconds; undo puts the same row back (same id).
 let undoRow = null, undoWasSel = false, undoTimer = null;
 async function deleteDrink(id) {
-  const res = await sb.from("drinks").delete().eq("id", id).select("id, name, category, ingredients, method, garnish, typical, sort");
+  const res = await sb.from("drinks").delete().eq("id", id).select("id, name, category, ingredients, method, garnish, typical, sort, created_at, updated_at");
   if (res.error) throw res.error;
   if (!res.data || !res.data.length) throw new Error("Ingen adgang til at slette.");
   undoRow = res.data[0]; undoWasSel = selected.has(id);
@@ -410,6 +421,7 @@ $("pick").addEventListener("click", async e => {
   if (a === "all") selected = new Set(DRINKS.map(d => d.id));
   if (a === "none") selected = new Set();
   if (a === "typ") selected = new Set(DRINKS.filter(d => d.typical).map(d => d.id));
+  if (a === "new") selected = new Set(DRINKS.filter(d => d.label).map(d => d.id));
   saveSel();
   if (a === "done") { $("pick").hidden = true; $("picktoggle").textContent = "Vælg drinks"; start(); return; }
   renderPicker(); updateChips();

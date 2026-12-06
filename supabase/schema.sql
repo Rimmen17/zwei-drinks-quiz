@@ -18,6 +18,7 @@ create table public.drinks (
   garnish text not null default '' check (char_length(garnish) <= 100),
   typical boolean not null default false,
   sort integer not null default 0,
+  created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   updated_by uuid default auth.uid() references public.members on delete set null
 );
@@ -53,6 +54,7 @@ as $$
 begin
   new.updated_at := now();
   new.updated_by := auth.uid();
+  new.created_at := old.created_at;
   return new;
 end;
 $$;
